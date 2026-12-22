@@ -10,11 +10,11 @@ const PREFIX='ssf'; const COMMAND='sea-salt-find';
 const make=(tag,cls='',txt='')=>{let e=document.createElement(tag);e.className=cls;e.textContent=txt;return e};
 const button=(label,fn,cls='')=>{let b=make('button','ssf-btn '+cls,label);b.type='button';b.addEventListener('click',fn);return b};
 const notice=s=>globalThis.toastr?.info(s)??console.info(s);
-let panel,panelHost,panelShadow,queryInput,results,status,filterBar,sortInput,refreshBtn,stopBtn,showMoreBtn;
+let panel,panelHost,panelShadow,modalHost,inlineSlot,inlineHeader,panelMode='',queryInput,results,status,filterBar,sortInput,refreshBtn,stopBtn,showMoreBtn;
 let index=null,controller=null,query='',scope='all',sort='match',limit=24,dirty=false,debounceTimer,restoreFocus;
 let expanded=new Set(),sourceExpanded=new Set(),detailExpanded=new Set(),sourceLimit=new Map();
 let lastErrors=[],lastProgress='';
-const VERSION='0.1.3';
+const VERSION='0.1.4';
 const generating=()=>typeof ST.isGenerating==='function'?ST.isGenerating():!!ST.isGenerating;
 const timeoutMs=30000;
 async function api(path,body,signal){
@@ -260,11 +260,11 @@ function initUpdates(){
 
 function createPanel(){
   panelHost=document.createElement('sea-salt-find-root');panelHost.id='sea-salt-find-root';
-  const hostStyles={all:'initial',position:'fixed',inset:'0',width:'100%',height:'100%',margin:'0',padding:'0',border:'0',overflow:'visible','z-index':'2147483647',display:'none','pointer-events':'auto',visibility:'visible',opacity:'1',transform:'none'};
+  const hostStyles={all:'initial',position:'relative',width:'100%',height:'100%',margin:'0',padding:'0',border:'0',overflow:'visible',display:'block','pointer-events':'auto',visibility:'visible',opacity:'1',transform:'none','box-sizing':'border-box'};
   for(const [key,value] of Object.entries(hostStyles))panelHost.style.setProperty(key,value,'important');
-  panelShadow=panelHost.attachShadow({mode:'open'});
+  panelShadow=typeof panelHost.attachShadow==='function'?panelHost.attachShadow({mode:'open'}):panelHost;
   const sheet=make('style');sheet.textContent=panelStyles;panelShadow.append(sheet);
-  panel=make('div','ssf-overlay');panel.id='sea-salt-find-panel';panel.hidden=true;
+  panel=make('div','ssf-overlay');panel.id='sea-salt-find-panel';panel.hidden=false;
   const dialog=make('div','ssf-dialog');dialog.setAttribute('role','dialog');dialog.setAttribute('aria-modal','true');dialog.setAttribute('aria-labelledby','ssf-heading');
   const head=make('header','ssf-head');const title=make('h2','','海盐寻卡');title.id='ssf-heading';const close=button('',closePanel,'ssf-icon');close.title='关闭';close.setAttribute('aria-label','关闭');close.append(icon('fa-xmark'));const headActions=make('div','ssf-head-actions');headActions.append(makeUpdateButton(),close);head.append(title,headActions);
   const tools=make('div','ssf-tools');const form=make('form','ssf-search');queryInput=make('input');queryInput.type='search';queryInput.placeholder='输入记得的关键词';queryInput.autocomplete='off';queryInput.setAttribute('aria-label','搜索关键词');const submit=button('搜索',runSearch,'ssf-primary');submit.type='submit';form.append(queryInput,submit);form.addEventListener('submit',e=>{e.preventDefault();clearTimeout(debounceTimer);runSearch()});queryInput.addEventListener('input',()=>{clearTimeout(debounceTimer);debounceTimer=setTimeout(runSearch,350)});
@@ -275,30 +275,75 @@ function createPanel(){
   autoToggle.onchange=()=>{updateConfig().autoPrepare=autoToggle.checked;ST.saveSettingsDebounced?.();if(autoToggle.checked&&updateAvailable)void prepareUpdate(true)};
   autoLabel.append(autoToggle,document.createTextNode('自动准备更新'));
   control.append(sortInput,refreshBtn,stopBtn,autoLabel);
-  status=make('div','ssf-status');status.setAttribute('aria-live','polite');tools.append(form,filterBar,control,status);results=make('div','ssf-results');dialog.append(head,tools,results);panel.append(dialog);panelShadow.append(panel);document.documentElement.append(panelHost);
+  status=make('div','ssf-status');status.setAttribute('aria-live','polite');tools.append(form,filterBar,control,status);results=make('div','ssf-results');dialog.append(head,tools,results);panel.append(dialog);panelShadow.append(panel);
   panel.addEventListener('click',e=>{if(e.target===panel)closePanel()});panel.addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closePanel()}else if(e.key==='Tab'){const focus=[...dialog.querySelectorAll('button,input,select,summary')].filter(el=>!el.disabled&&el.getClientRects().length);if(focus.length&&e.shiftKey&&panelShadow.activeElement===focus[0]){e.preventDefault();focus.at(-1).focus()}else if(focus.length&&!e.shiftKey&&panelShadow.activeElement===focus.at(-1)){e.preventDefault();focus[0].focus()}}});
   renderResults();updateStatus();
 }
-function openPanel(){if(!panel)createPanel();if(!panel.hidden)return;restoreFocus=document.activeElement;panel.hidden=false;panelHost.style.setProperty('display','block','important');queryInput.focus({preventScroll:true});}
-function closePanel(){if(panel){panel.hidden=true;panelHost.style.setProperty('display','none','important');restoreFocus?.focus?.({preventScroll:true})}}
 function setImportant(el,props){for(const [key,value] of Object.entries(props))el.style.setProperty(key,value,'important');return el;}
-function entryRow(target,id,isSettings){
-  const entry=make('div',isSettings?'inline-drawer ssf-entry':'extension_container ssf-entry');entry.id=id;
-  setImportant(entry,{display:'block',width:'100%','min-width':'0','max-width':'100%','box-sizing':'border-box',height:'auto','writing-mode':'horizontal-tb'});
-  const row=make('div',isSettings?'inline-drawer-header ssf-entry-actions':'ssf-entry-actions');
-  setImportant(row,{display:'grid','grid-template-columns':'minmax(0,1fr) 42px','align-items':'center',gap:'4px',width:'100%','min-width':'0','max-width':'100%','box-sizing':'border-box',height:'auto','min-height':'38px',padding:isSettings?'2px 7px':'2px 4px'});
-  const main=button('海盐寻卡',openPanel,'ssf-entry-main');
-  main.title='打开海盐寻卡';main.setAttribute('aria-label','打开海盐寻卡');
-  setImportant(main,{display:'block',width:'100%','min-width':'0','max-width':'none',height:'auto','min-height':'36px',margin:'0',padding:'5px 6px',background:'transparent',border:'0','box-shadow':'none','text-align':'left','white-space':'nowrap','word-break':'normal','overflow-wrap':'normal','writing-mode':'horizontal-tb','font-size':'inherit','line-height':'1.4','color':'inherit',cursor:'pointer'});
-  const update=makeUpdateButton();
-  setImportant(update,{display:'grid','place-items':'center',width:'40px','min-width':'40px','max-width':'40px',height:'36px','min-height':'36px',margin:'0',padding:'0',background:'transparent',border:'0','box-shadow':'none','font-size':'18px','line-height':'1','writing-mode':'horizontal-tb'});
-  row.append(main,update);entry.append(row);target.append(entry);
+function reportOpenError(error){console.error('[海盐寻卡] 打开失败',error);if(globalThis.toastr?.error)globalThis.toastr.error('寻卡打开失败：'+(error?.message||error));else globalThis.alert?.('寻卡打开失败：'+(error?.message||error));}
+function ensurePanel(){
+  if(panel&&panelHost)return;
+  try{createPanel();}catch(e){panelHost?.remove();panel=null;panelHost=null;panelShadow=null;throw e;}
+}
+function ensureModal(){
+  if(modalHost)return;
+  modalHost=document.createElement('dialog');modalHost.id='ssf-native-modal';
+  setImportant(modalHost,{position:'fixed',inset:'0',width:'100%',height:'100%','max-width':'none','max-height':'none',margin:'0',padding:'0',border:'0',background:'transparent',overflow:'hidden','z-index':'2147483647','box-sizing':'border-box',display:'none'});
+  modalHost.addEventListener('cancel',e=>{e.preventDefault();closePanel()});
+  modalHost.addEventListener('close',()=>{modalHost.style.setProperty('display','none','important');if(panelMode==='modal')panelMode='';});
+  document.body.append(modalHost);
+}
+function showInline(){
+  try{
+    ensurePanel();if(!inlineSlot)return;
+    if(modalHost?.open){modalHost.close();modalHost.style.setProperty('display','none','important')}
+    inlineSlot.append(panelHost);panelMode='inline';panel.dataset.mode='inline';panel.hidden=false;
+    panelHost.style.setProperty('height','auto','important');panelHost.style.setProperty('display','block','important');
+    renderResults();updateStatus();
+  }catch(e){reportOpenError(e);if(inlineSlot){inlineSlot.replaceChildren(make('div','','打开失败：'+(e?.message||e)));}}
+}
+function openPanel(){
+  try{
+    ensurePanel();ensureModal();restoreFocus=document.activeElement;
+    modalHost.append(panelHost);panelMode='modal';panel.dataset.mode='modal';panel.hidden=false;
+    panelHost.style.setProperty('height','100%','important');panelHost.style.setProperty('display','block','important');
+    modalHost.style.setProperty('display','block','important');
+    if(!modalHost.open){if(typeof modalHost.showModal==='function'){try{modalHost.showModal()}catch{modalHost.setAttribute('open','')}}else modalHost.setAttribute('open','')}
+    requestAnimationFrame(()=>queryInput?.focus({preventScroll:true}));
+  }catch(e){reportOpenError(e);if(inlineSlot)showInline();}
+}
+function closePanel(){
+  if(!panel)return;
+  if(panelMode==='inline'){if(inlineHeader&&inlineSlot?.getClientRects().length)inlineHeader.click();return;}
+  if(modalHost){if(modalHost.open&&typeof modalHost.close==='function')modalHost.close();else modalHost.removeAttribute('open');modalHost.style.setProperty('display','none','important')}
+  panelMode='';restoreFocus?.focus?.({preventScroll:true});
+  if(inlineSlot?.getClientRects().length)showInline();
+}
+function nativeSettings(target){
+  const outer=make('div');outer.id='sea-salt-find-settings';
+  const drawer=make('div','inline-drawer');
+  const header=make('div','inline-drawer-toggle inline-drawer-header');inlineHeader=header;
+  const title=make('b','','海盐寻卡');
+  const update=makeUpdateButton();update.addEventListener('click',e=>e.stopPropagation());
+  const arrow=make('div','inline-drawer-icon fa-solid fa-circle-chevron-down down');
+  header.append(title,update,arrow);
+  const content=make('div','inline-drawer-content');
+  const slot=make('div','ssf-native-slot');inlineSlot=slot;
+  const quick=button('打开寻卡',openPanel,'ssf-native-open');quick.title='在独立窗口打开';
+  content.append(slot,quick);drawer.append(header,content);outer.append(drawer);target.append(outer);
+  // ST's native delegated drawer handler performs the visual expand/collapse.
+  header.addEventListener('click',()=>{if(panelMode!=='inline')showInline()});
 }
 function ensureEntry(){
   const menu=document.querySelector('#extensionsMenu');
-  if(menu&&!document.getElementById('sea-salt-find-menu'))entryRow(menu,'sea-salt-find-menu',false);
+  if(menu&&!document.getElementById('sea-salt-find-menu')){
+    const entry=make('div','extension_container');entry.id='sea-salt-find-menu';
+    const item=make('div','list-group-item flex-container');item.setAttribute('role','button');item.tabIndex=0;item.append(icon('fa-magnifying-glass'),make('span','','海盐寻卡'));item.addEventListener('click',openPanel);
+    item.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openPanel()}});
+    entry.append(item);menu.append(entry);
+  }
   const settings=document.querySelector('#extensions_settings2')||document.querySelector('#extensions_settings');
-  if(settings&&!document.getElementById('sea-salt-find-settings'))entryRow(settings,'sea-salt-find-settings',true);
+  if(settings&&!document.getElementById('sea-salt-find-settings'))nativeSettings(settings);
   return !!(menu||settings);
 }
 
