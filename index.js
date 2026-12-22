@@ -1,6 +1,7 @@
 import * as ST from '../../../../script.js';
 import * as WI from '../../../world-info.js';
 import { extension_settings, extensionTypes } from '../../../extensions.js';
+import { panelStyles } from './panel-css.js';
 import { SlashCommandParser } from '../../../slash-commands/SlashCommandParser.js';
 import { SlashCommand } from '../../../slash-commands/SlashCommand.js';
 import {SOURCES,str,terms,basename,chatName,parseDate,profiles,worldRecords,chatRecords,findResults,snippet,pool} from './engine.js';
@@ -9,11 +10,11 @@ const PREFIX='ssf'; const COMMAND='sea-salt-find';
 const make=(tag,cls='',txt='')=>{let e=document.createElement(tag);e.className=cls;e.textContent=txt;return e};
 const button=(label,fn,cls='')=>{let b=make('button','ssf-btn '+cls,label);b.type='button';b.addEventListener('click',fn);return b};
 const notice=s=>globalThis.toastr?.info(s)??console.info(s);
-let panel,queryInput,results,status,filterBar,sortInput,refreshBtn,stopBtn,showMoreBtn;
+let panel,panelHost,panelShadow,queryInput,results,status,filterBar,sortInput,refreshBtn,stopBtn,showMoreBtn;
 let index=null,controller=null,query='',scope='all',sort='match',limit=24,dirty=false,debounceTimer,restoreFocus;
 let expanded=new Set(),sourceExpanded=new Set(),detailExpanded=new Set(),sourceLimit=new Map();
 let lastErrors=[],lastProgress='';
-const VERSION='0.1.1';
+const VERSION='0.1.2';
 const generating=()=>typeof ST.isGenerating==='function'?ST.isGenerating():!!ST.isGenerating;
 const timeoutMs=30000;
 async function api(path,body,signal){
@@ -258,20 +259,25 @@ function initUpdates(){
 }
 
 function createPanel(){
+  panelHost=document.createElement('sea-salt-find-root');panelHost.id='sea-salt-find-root';
+  const hostStyles={all:'initial',position:'fixed',inset:'0',width:'100%',height:'100%',margin:'0',padding:'0',border:'0',overflow:'visible','z-index':'2147483647',display:'none','pointer-events':'auto',visibility:'visible',opacity:'1',transform:'none'};
+  for(const [key,value] of Object.entries(hostStyles))panelHost.style.setProperty(key,value,'important');
+  panelShadow=panelHost.attachShadow({mode:'open'});
+  const sheet=make('style');sheet.textContent=panelStyles;panelShadow.append(sheet);
   panel=make('div','ssf-overlay');panel.id='sea-salt-find-panel';panel.hidden=true;
-  const dialog=make('section','ssf-dialog');dialog.setAttribute('role','dialog');dialog.setAttribute('aria-modal','true');dialog.setAttribute('aria-labelledby','ssf-heading');
+  const dialog=make('div','ssf-dialog');dialog.setAttribute('role','dialog');dialog.setAttribute('aria-modal','true');dialog.setAttribute('aria-labelledby','ssf-heading');
   const head=make('header','ssf-head');const title=make('h2','','海盐寻卡');title.id='ssf-heading';const close=button('',closePanel,'ssf-icon');close.title='关闭';close.setAttribute('aria-label','关闭');close.append(icon('fa-xmark'));const headActions=make('div','ssf-head-actions');headActions.append(makeUpdateButton(),close);head.append(title,headActions);
   const tools=make('div','ssf-tools');const form=make('form','ssf-search');queryInput=make('input');queryInput.type='search';queryInput.placeholder='输入记得的关键词';queryInput.autocomplete='off';queryInput.setAttribute('aria-label','搜索关键词');const submit=button('搜索',runSearch,'ssf-primary');submit.type='submit';form.append(queryInput,submit);form.addEventListener('submit',e=>{e.preventDefault();clearTimeout(debounceTimer);runSearch()});queryInput.addEventListener('input',()=>{clearTimeout(debounceTimer);debounceTimer=setTimeout(runSearch,350)});
   filterBar=make('div','ssf-filters');for(const [s,label] of Object.entries({all:'全部',...SOURCES})){const b=button(label,()=>selectScope(s));b.dataset.scope=s;b.setAttribute('aria-pressed',String(s===scope));filterBar.append(b)}
   const control=make('div','ssf-controls');sortInput=make('select');sortInput.setAttribute('aria-label','结果排序');for(const [value,label] of [['match','匹配优先'],['recent','最近游玩']]){const o=make('option','',label);o.value=value;sortInput.append(o)}sortInput.addEventListener('change',()=>{sort=sortInput.value;renderResults()});
   refreshBtn=button('重新读取',()=>void buildIndex(),'ssf-secondary');stopBtn=button('停止读取',()=>controller?.abort(),'ssf-secondary');stopBtn.hidden=true;
   control.append(sortInput,refreshBtn,stopBtn);
-  status=make('div','ssf-status');status.setAttribute('aria-live','polite');tools.append(form,filterBar,control,status);results=make('div','ssf-results');dialog.append(head,tools,results);panel.append(dialog);document.body.append(panel);
-  panel.addEventListener('click',e=>{if(e.target===panel)closePanel()});panel.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closePanel()}else if(e.key==='Tab'){const focus=[...dialog.querySelectorAll('button,input,select,summary')].filter(el=>!el.disabled&&el.getClientRects().length);if(focus.length&&e.shiftKey&&document.activeElement===focus[0]){e.preventDefault();focus.at(-1).focus()}else if(focus.length&&!e.shiftKey&&document.activeElement===focus.at(-1)){e.preventDefault();focus[0].focus()}}});
+  status=make('div','ssf-status');status.setAttribute('aria-live','polite');tools.append(form,filterBar,control,status);results=make('div','ssf-results');dialog.append(head,tools,results);panel.append(dialog);panelShadow.append(panel);document.documentElement.append(panelHost);
+  panel.addEventListener('click',e=>{if(e.target===panel)closePanel()});panel.addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closePanel()}else if(e.key==='Tab'){const focus=[...dialog.querySelectorAll('button,input,select,summary')].filter(el=>!el.disabled&&el.getClientRects().length);if(focus.length&&e.shiftKey&&panelShadow.activeElement===focus[0]){e.preventDefault();focus.at(-1).focus()}else if(focus.length&&!e.shiftKey&&panelShadow.activeElement===focus.at(-1)){e.preventDefault();focus[0].focus()}}});
   renderResults();updateStatus();
 }
-function openPanel(){if(!panel)createPanel();if(!panel.hidden)return;restoreFocus=document.activeElement;panel.hidden=false;queryInput.focus({preventScroll:true});}
-function closePanel(){if(panel){panel.hidden=true;restoreFocus?.focus?.({preventScroll:true})}}
+function openPanel(){if(!panel)createPanel();if(!panel.hidden)return;restoreFocus=document.activeElement;panel.hidden=false;panelHost.style.setProperty('display','block','important');queryInput.focus({preventScroll:true});}
+function closePanel(){if(panel){panel.hidden=true;panelHost.style.setProperty('display','none','important');restoreFocus?.focus?.({preventScroll:true})}}
 function ensureEntry(){
   const menu=document.querySelector('#extensionsMenu');
   if(menu&&!document.getElementById('sea-salt-find-menu')){const entry=make('div','extension_container');entry.id='sea-salt-find-menu';const item=button('海盐寻卡',openPanel,'list-group-item flex-container');item.prepend(icon('fa-magnifying-glass'));const actions=make('div','ssf-entry-actions');actions.append(item,makeUpdateButton());entry.append(actions);menu.append(entry);}
