@@ -1,5 +1,6 @@
 import * as ST from '../../../../script.js';
 import * as WI from '../../../world-info.js';
+import { extension_settings, extensionTypes } from '../../../extensions.js';
 import { SlashCommandParser } from '../../../slash-commands/SlashCommandParser.js';
 import { SlashCommand } from '../../../slash-commands/SlashCommand.js';
 import {SOURCES,str,terms,basename,chatName,parseDate,profiles,worldRecords,chatRecords,findResults,snippet,pool} from './engine.js';
@@ -12,7 +13,7 @@ let panel,queryInput,results,status,filterBar,sortInput,refreshBtn,stopBtn,showM
 let index=null,controller=null,query='',scope='all',sort='match',limit=24,dirty=false,debounceTimer,restoreFocus;
 let expanded=new Set(),sourceExpanded=new Set(),detailExpanded=new Set(),sourceLimit=new Map();
 let lastErrors=[],lastProgress='';
-const VERSION='0.1.0';
+const VERSION='0.1.1';
 const generating=()=>typeof ST.isGenerating==='function'?ST.isGenerating():!!ST.isGenerating;
 const timeoutMs=30000;
 async function api(path,body,signal){
@@ -182,10 +183,84 @@ function renderResults(){
 }
 function selectScope(value){scope=value;limit=24;for(const b of filterBar.children)b.setAttribute('aria-pressed',String(b.dataset.scope===scope));renderResults()}
 function runSearch(){query=queryInput.value.trim();limit=24;renderResults();if(query&&!index&&!controller)void buildIndex();}
+
+const UPDATE_KEY='sea_salt_find';
+let updateBusy=false,updateReady=false,updateAvailable=false,updatePreparing=false,lastUpdateCheck=0,updateMessage='版本更新';
+const updateButtons=new Set();
+function updateConfig(){
+  const value=extension_settings[UPDATE_KEY];
+  if(!value||typeof value!=='object')extension_settings[UPDATE_KEY]={autoPrepare:true};
+  else if(typeof value.autoPrepare!=='boolean')value.autoPrepare=true;
+  return extension_settings[UPDATE_KEY];
+}
+function makeUpdateButton(){
+  const b=button('',handleUpdateClick,'ssf-update ssf-icon');
+  b.append(icon('fa-arrows-rotate'));updateButtons.add(b);refreshUpdateButtons();return b;
+}
+function refreshUpdateButtons(){
+  const state=updateReady?'ready':updatePreparing?'preparing':updateAvailable?'available':'idle';
+  for(const b of updateButtons){
+    b.dataset.update=state;b.title=updateMessage;b.setAttribute('aria-label',updateMessage);b.disabled=updateBusy&&!updateReady;
+    const i=b.querySelector('i');if(i)i.className='fa-solid fa-arrows-rotate'+(updatePreparing?' fa-spin':'');
+  }
+}
+async function extensionRequest(action){
+  const id=Object.keys(extensionTypes||{}).find(x=>x.split('/').pop()==='sea-salt-find');
+  if(!id)throw Error('未找到寻卡的安装目录');
+  return api('/api/extensions/'+action,{extensionName:id.split('/').pop(),global:extensionTypes[id]==='global'});
+}
+function canPrepare(){return !generating()&&!ST.isChatSaving&&!controller;}
+async function checkUpdate(manual=false){
+  if(updateReady||updateBusy||(!manual&&Date.now()-lastUpdateCheck<30000))return;
+  lastUpdateCheck=Date.now();updateBusy=true;updateMessage='正在检查更新';refreshUpdateButtons();
+  try{
+    const r=await extensionRequest('version');
+    if(!r.remoteUrl||typeof r.isUpToDate!=='boolean')throw Error('未找到可更新的 Git 仓库');
+    updateAvailable=!r.isUpToDate;
+    updateMessage=updateAvailable?'发现新版，点击准备更新':'当前已是最新版本';
+    if(manual&&!updateAvailable)notice(updateMessage);
+  }catch(e){updateMessage='检查失败，点击重试';if(manual)notice('检查失败：'+e.message);}
+  finally{updateBusy=false;refreshUpdateButtons()}
+  if(updateAvailable&&updateConfig().autoPrepare&&canPrepare())void prepareUpdate(true);
+}
+async function prepareUpdate(auto=false){
+  if(updateBusy||updateReady||!updateAvailable)return;
+  if(!canPrepare()){if(!auto)notice('请等待生成、保存或数据读取完成后再更新');return}
+  updateBusy=true;updatePreparing=true;updateMessage='正在后台下载安装更新';refreshUpdateButtons();
+  try{
+    if(typeof ST.saveSettings==='function')await ST.saveSettings();
+    const r=await extensionRequest('update');
+    if(typeof r.isUpToDate!=='boolean'||!r.shortCommitHash)throw Error('无法确认更新结果');
+    updateAvailable=false;updateReady=true;updateMessage='新版已就绪，点击刷新';
+    notice('海盐寻卡：新版已就绪，点击绿色更新按钮刷新');
+  }catch(e){updateMessage='更新失败，点击重试';if(!auto)notice('更新失败：'+e.message)}
+  finally{updateBusy=false;updatePreparing=false;refreshUpdateButtons()}
+}
+async function reloadPrepared(){
+  if(updateBusy||!updateReady)return;
+  if(!canPrepare()){notice('请等待生成、保存或数据读取完成后再刷新');return}
+  if(!confirm('海盐寻卡新版已下载，现在刷新酒馆？'))return;
+  updateBusy=true;refreshUpdateButtons();
+  try{if(typeof ST.saveSettings==='function')await ST.saveSettings();if(!canPrepare())throw Error('当前仍有任务进行');location.reload()}
+  catch(e){updateBusy=false;refreshUpdateButtons();notice('暂未刷新：'+e.message)}
+}
+function handleUpdateClick(){
+  if(updateReady){void reloadPrepared();return}
+  if(updateBusy){notice(updateMessage);return}
+  if(updateAvailable){void prepareUpdate();return}
+  void checkUpdate(true);
+}
+function initUpdates(){
+  updateConfig();void checkUpdate();
+  setInterval(()=>{if(document.hidden)return;if(updateAvailable&&updateConfig().autoPrepare&&canPrepare())void prepareUpdate(true);else void checkUpdate()},300000);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)void checkUpdate()});
+  window.addEventListener('online',()=>{lastUpdateCheck=0;void checkUpdate()});
+}
+
 function createPanel(){
   panel=make('div','ssf-overlay');panel.id='sea-salt-find-panel';panel.hidden=true;
   const dialog=make('section','ssf-dialog');dialog.setAttribute('role','dialog');dialog.setAttribute('aria-modal','true');dialog.setAttribute('aria-labelledby','ssf-heading');
-  const head=make('header','ssf-head');const title=make('h2','','海盐寻卡');title.id='ssf-heading';const close=button('',closePanel,'ssf-icon');close.title='关闭';close.setAttribute('aria-label','关闭');close.append(icon('fa-xmark'));head.append(title,close);
+  const head=make('header','ssf-head');const title=make('h2','','海盐寻卡');title.id='ssf-heading';const close=button('',closePanel,'ssf-icon');close.title='关闭';close.setAttribute('aria-label','关闭');close.append(icon('fa-xmark'));const headActions=make('div','ssf-head-actions');headActions.append(makeUpdateButton(),close);head.append(title,headActions);
   const tools=make('div','ssf-tools');const form=make('form','ssf-search');queryInput=make('input');queryInput.type='search';queryInput.placeholder='输入记得的关键词';queryInput.autocomplete='off';queryInput.setAttribute('aria-label','搜索关键词');const submit=button('搜索',runSearch,'ssf-primary');submit.type='submit';form.append(queryInput,submit);form.addEventListener('submit',e=>{e.preventDefault();clearTimeout(debounceTimer);runSearch()});queryInput.addEventListener('input',()=>{clearTimeout(debounceTimer);debounceTimer=setTimeout(runSearch,350)});
   filterBar=make('div','ssf-filters');for(const [s,label] of Object.entries({all:'全部',...SOURCES})){const b=button(label,()=>selectScope(s));b.dataset.scope=s;b.setAttribute('aria-pressed',String(s===scope));filterBar.append(b)}
   const control=make('div','ssf-controls');sortInput=make('select');sortInput.setAttribute('aria-label','结果排序');for(const [value,label] of [['match','匹配优先'],['recent','最近游玩']]){const o=make('option','',label);o.value=value;sortInput.append(o)}sortInput.addEventListener('change',()=>{sort=sortInput.value;renderResults()});
@@ -199,16 +274,16 @@ function openPanel(){if(!panel)createPanel();if(!panel.hidden)return;restoreFocu
 function closePanel(){if(panel){panel.hidden=true;restoreFocus?.focus?.({preventScroll:true})}}
 function ensureEntry(){
   const menu=document.querySelector('#extensionsMenu');
-  if(menu&&!document.getElementById('sea-salt-find-menu')){const entry=make('div','extension_container');entry.id='sea-salt-find-menu';const item=button('海盐寻卡',openPanel,'list-group-item flex-container');item.prepend(icon('fa-magnifying-glass'));entry.append(item);menu.append(entry);}
+  if(menu&&!document.getElementById('sea-salt-find-menu')){const entry=make('div','extension_container');entry.id='sea-salt-find-menu';const item=button('海盐寻卡',openPanel,'list-group-item flex-container');item.prepend(icon('fa-magnifying-glass'));const actions=make('div','ssf-entry-actions');actions.append(item,makeUpdateButton());entry.append(actions);menu.append(entry);}
   const settings=document.querySelector('#extensions_settings2')||document.querySelector('#extensions_settings');
-  if(settings&&!document.getElementById('sea-salt-find-settings')){const entry=make('div','inline-drawer');entry.id='sea-salt-find-settings';const b=button('海盐寻卡 · 打开搜索',openPanel,'menu_button');entry.append(b);settings.append(entry);}
+  if(settings&&!document.getElementById('sea-salt-find-settings')){const entry=make('div','inline-drawer');entry.id='sea-salt-find-settings';const b=button('海盐寻卡 · 打开搜索',openPanel,'menu_button');const row=make('div','ssf-entry-actions');row.append(b,makeUpdateButton());const label=make('label','ssf-auto-label');const toggle=make('input');toggle.type='checkbox';toggle.checked=updateConfig().autoPrepare;toggle.onchange=()=>{updateConfig().autoPrepare=toggle.checked;ST.saveSettingsDebounced?.();if(toggle.checked&&updateAvailable)void prepareUpdate(true)};label.append(toggle,document.createTextNode(' 自动准备更新'));entry.append(row,label);settings.append(entry);}
   return !!(menu||settings);
 }
 function init(){
   if(globalThis.seaSaltFind?.version===VERSION)return;
   globalThis.seaSaltFind={open:openPanel,version:VERSION};
   SlashCommandParser.addCommandObject(SlashCommand.fromProps({name:COMMAND,callback:()=>{openPanel();return ''},helpString:'打开海盐寻卡，搜索角色、历史聊天及世界书。'}));
-  ensureEntry();let tries=0;const t=setInterval(()=>{ensureEntry();if(++tries>=25)clearInterval(t)},1200);
+  ensureEntry();initUpdates();let tries=0;const t=setInterval(()=>{ensureEntry();if(++tries>=25)clearInterval(t)},1200);
   for(const key of ['CHAT_CHANGED','MESSAGE_RECEIVED','MESSAGE_SENT','MESSAGE_EDITED','MESSAGE_DELETED','CHARACTER_EDITED','CHARACTER_DELETED','WORLDINFO_UPDATED']){
     const ev=ST.event_types?.[key];if(ev&&ST.eventSource?.on)ST.eventSource.on(ev,()=>{dirty=true;updateStatus()});
   }

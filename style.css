@@ -52,3 +52,15 @@
 #sea-salt-find-panel mark{background:#d4e6f6;color:#1e456e;padding:0 1px;border-radius:2px}
 #sea-salt-find-menu button{width:100%;cursor:pointer;text-align:left;gap:10px;color:inherit;background:none;border:none;padding:8px}
 @media(max-width:500px){#sea-salt-find-panel{padding:7px}#sea-salt-find-panel .ssf-dialog{height:min(92dvh,820px);border-radius:9px}#sea-salt-find-panel .ssf-tools{padding:10px 11px 7px}#sea-salt-find-panel .ssf-head{padding:10px 11px}#sea-salt-find-panel .ssf-results{padding:2px 10px 12px}#sea-salt-find-panel .ssf-filters .ssf-btn{font-size:12px}}
+
+/* Version update surfaces */
+#sea-salt-find-panel .ssf-head-actions{display:flex;gap:3px;align-items:center}
+.ssf-entry-actions{display:flex;gap:5px;align-items:center;width:100%}
+.ssf-entry-actions>:first-child{flex:1;min-width:0}
+#sea-salt-find-menu .ssf-entry-actions .ssf-update,#sea-salt-find-settings .ssf-entry-actions .ssf-update{width:auto;flex:0 0 36px;min-width:36px;padding:6px;border-radius:6px;text-align:center}
+.ssf-update{position:relative;cursor:pointer}
+.ssf-update[data-update="ready"]{color:#258253!important}
+.ssf-update[data-update="available"],.ssf-update[data-update="preparing"]{color:#bd8a29!important}
+.ssf-update[data-update="ready"]::after,.ssf-update[data-update="available"]::after,.ssf-update[data-update="preparing"]::after{content:"";position:absolute;right:4px;top:4px;width:7px;height:7px;border-radius:50%;background:currentColor}
+#sea-salt-find-panel .ssf-update[data-update="ready"]{background:#e5f2e9}
+.ssf-auto-label{display:flex;align-items:center;gap:5px;font-size:12px;padding:5px 0}
