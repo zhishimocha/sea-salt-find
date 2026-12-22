@@ -1,0 +1,216 @@
+import * as ST from '../../../../script.js';
+import * as WI from '../../../world-info.js';
+import { SlashCommandParser } from '../../../slash-commands/SlashCommandParser.js';
+import { SlashCommand } from '../../../slash-commands/SlashCommand.js';
+import {SOURCES,str,terms,basename,chatName,parseDate,profiles,worldRecords,chatRecords,findResults,snippet,pool} from './engine.js';
+
+const PREFIX='ssf'; const COMMAND='sea-salt-find';
+const make=(tag,cls='',txt='')=>{let e=document.createElement(tag);e.className=cls;e.textContent=txt;return e};
+const button=(label,fn,cls='')=>{let b=make('button','ssf-btn '+cls,label);b.type='button';b.addEventListener('click',fn);return b};
+const notice=s=>globalThis.toastr?.info(s)??console.info(s);
+let panel,queryInput,results,status,filterBar,sortInput,refreshBtn,stopBtn,showMoreBtn;
+let index=null,controller=null,query='',scope='all',sort='match',limit=24,dirty=false,debounceTimer,restoreFocus;
+let expanded=new Set(),sourceExpanded=new Set(),detailExpanded=new Set(),sourceLimit=new Map();
+let lastErrors=[],lastProgress='';
+const VERSION='0.1.0';
+const generating=()=>typeof ST.isGenerating==='function'?ST.isGenerating():!!ST.isGenerating;
+const timeoutMs=30000;
+async function api(path,body,signal){
+  const local=new AbortController();const abort=()=>local.abort();signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)local.abort();
+  const timer=setTimeout(abort,timeoutMs);
+  try{
+    const r=await fetch(path,{method:'POST',headers:ST.getRequestHeaders(),body:JSON.stringify(body),cache:'no-cache',signal:local.signal});
+    if(!r.ok)throw Error('HTTP '+r.status);
+    const json=await r.json();if(json?.error)throw Error('接口返回错误');return json;
+  }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
+}
+const check=signal=>{if(signal.aborted)throw new DOMException('取消','AbortError')};
+function getCards(){return (Array.isArray(ST.characters)?ST.characters:[]).filter(c=>c?.avatar).map(c=>({id:c.avatar,name:str(c.name||c.data?.name||basename(c.avatar)),avatar:c.avatar,card:c,records:[],recent:parseDate(c.date_last_chat||c.last_mes),links:new Map()}))}
+function addLink(g,name,why){if(typeof name!=='string'||!name.trim())return;const a=g.links.get(name)||new Set();a.add(why);g.links.set(name,a);}
+function addCardLinks(g){
+  const c=g.card,d=c.data||c;
+  addLink(g,d.extensions?.world,'角色主世界书');
+  const lore=WI.world_info?.charLore;
+  if(Array.isArray(lore))for(const x of lore)if([g.avatar,basename(g.avatar)].includes(x?.name))for(const n of x.extraBooks||[])addLink(g,n,'角色附加世界书');
+  if(d.character_book?.entries&&!g.links.size)g.records.push(...worldRecords(d.character_book.name||'角色内嵌世界书',d.character_book).map(r=>({...r,binding:'角色内嵌世界书'})));
+}
+function chatList(data){
+  return Object.values(data||{}).map(v=>typeof v==='string'?{file_name:v}:v).filter(v=>v&&typeof v.file_name==='string'&&v.file_name.trim());
+}
+async function buildIndex(){
+  if(controller)return;
+  const c=new AbortController();controller=c;const signal=c.signal;
+  lastErrors=[];lastProgress='正在读取角色列表…';updateStatus();refreshBtn.disabled=true;stopBtn.hidden=false;
+  const errors=[];const fail=(kind,name,e)=>{if(signal.aborted)check(signal);errors.push(kind+'：'+name+'（'+(e.message||'读取失败')+'）')};
+  try{
+    const cards=getCards();
+    if(!cards.length)throw Error('当前尚未加载角色列表，请在酒馆角色加载完成后重试');
+    let done=0,total=0,read=0;
+    for(const g of cards){g.records.push(...profiles(g.card));addCardLinks(g)}
+    const jobs=[];
+    await pool(cards,4,async(g)=>{
+      try{
+        const list=chatList(await api('/api/characters/chats',{avatar_url:g.avatar},signal));
+        for(const info of list){const name=chatName(info.file_name);if(!name||name.includes('/')||name.includes('\\'))continue;jobs.push({g,name});g.recent=Math.max(g.recent,parseDate(info.last_mes||info.last_message_date||info.date));}
+      }catch(e){fail('聊天列表',g.name,e)}
+      done++;lastProgress='角色 '+done+'/'+cards.length+' · 发现 '+jobs.length+' 个存档';updateStatus();
+    },signal);
+    total=jobs.length;
+    await pool(jobs,4,async({g,name})=>{
+      try{
+        const raw=await api('/api/chats/get',{ch_name:g.name,avatar_url:g.avatar,file_name:name},signal);
+        if(!Array.isArray(raw))throw Error('聊天数据格式不支持');
+        const meta=raw[0]?.chat_metadata;
+        if(meta?.world_info)addLink(g,meta.world_info,'聊天绑定 · '+name);
+        const rs=chatRecords(name,raw);g.records.push(...rs);
+        for(const r of rs)g.recent=Math.max(g.recent,r.date||0);
+      }catch(e){fail('聊天存档',g.name+' / '+name,e)}
+      read++;lastProgress='正在读取聊天 '+read+'/'+total;updateStatus();
+    },signal);
+    check(signal);
+    let bookNames=Array.isArray(WI.world_names)?WI.world_names.slice():[];
+    try{
+      if(!bookNames.length){const x=await api('/api/worldinfo/list',{},signal);bookNames=Array.isArray(x)?x.map(v=>typeof v==='string'?v:v?.name).filter(Boolean):Array.isArray(x?.world_names)?x.world_names:[];}
+    }catch(e){fail('世界书列表','全部',e)}
+    const names=[...new Set([...bookNames,...cards.flatMap(g=>[...g.links.keys()])])].filter(n=>typeof n==='string'&&n.trim());let booksRead=0;
+    const unbound=[];
+    await pool(names,4,async(name)=>{
+      try{
+        const data=await api('/api/worldinfo/get',{name},signal);
+        if(!data||typeof data.entries!=='object')throw Error('世界书数据格式不支持');
+        const records=worldRecords(name,data);
+        const owners=cards.filter(g=>g.links.has(name));
+        if(owners.length)for(const g of owners)g.records.push(...records.map(r=>({...r,binding:[...g.links.get(name)].join('、')})));
+        else unbound.push({id:'book:'+name,name,avatar:null,isBook:true,records:records.map(r=>({...r,binding:'未关联角色'})),recent:0});
+      }catch(e){fail('世界书',name,e)}
+      booksRead++;lastProgress='正在读取世界书 '+booksRead+'/'+names.length;updateStatus();
+    },signal);
+    check(signal);
+    index=[...cards,...unbound];dirty=false;lastErrors=errors;
+    lastProgress='已读取 '+cards.length+' 张角色卡 · '+total+' 个聊天存档 · '+names.length+' 本世界书';
+    renderResults();
+  }catch(e){
+    if(signal.aborted)lastProgress=index?'已取消，继续使用上次索引':'已取消，点击重新读取可再次搜索';
+    else lastProgress='读取失败：'+e.message;
+    lastErrors=errors;
+  }finally{controller=null;refreshBtn.disabled=false;stopBtn.hidden=true;updateStatus();}
+}
+function updateStatus(){
+  if(!status)return;status.replaceChildren(make('span','',lastProgress));
+  if(lastErrors.length){const d=make('details','ssf-errors');d.append(make('summary','','有 '+lastErrors.length+' 处读取失败'));const p=make('div','','');for(const e of lastErrors)p.append(make('div','',e));d.append(p);status.append(d)}
+  if(dirty&&index&&!controller)status.append(make('span','ssf-stale','数据可能有更新，可重新读取。'));
+}
+function highlighted(el,text){
+  const value=str(text);const ts=terms(query).sort((a,b)=>b.length-a.length);
+  if(!ts.length){el.textContent=value;return}
+  const escape=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  const regex=new RegExp(ts.map(escape).join('|'),'giu');
+  let start=0;for(const m of value.matchAll(regex)){el.append(document.createTextNode(value.slice(start,m.index)),make('mark','',m[0]));start=m.index+m[0].length;}el.append(document.createTextNode(value.slice(start)));
+}
+function icon(name){return make('i','fa-solid '+name)}
+function avatar(group){
+  const a=make('div','ssf-avatar');if(group.isBook){a.append(icon('fa-book-open'));return a}
+  const img=make('img');img.alt='';img.loading='lazy';img.src='/thumbnail?type=avatar&file='+encodeURIComponent(group.avatar);img.onerror=()=>{img.remove();a.append(icon('fa-user'))};a.append(img);return a;
+}
+async function jump(group,file){
+  if(group.isBook)return;
+  if(generating()||ST.isChatSaving){notice('请等当前生成或保存完成后再跳转');return}
+  const id=ST.characters.findIndex(c=>c.avatar===group.avatar);
+  if(id<0){notice('找不到该角色，可能已删除');return}
+  if(typeof ST.selectCharacterById!=='function'){notice('当前酒馆版本不支持直接跳转');return}
+  if(file&&typeof ST.openCharacterChat!=='function'){notice('当前酒馆版本不支持历史聊天跳转');return}
+  try{
+    if(file){const list=chatList(await api('/api/characters/chats',{avatar_url:group.avatar}));if(!list.some(x=>chatName(x.file_name)===file))throw Error('该存档已不存在，请重新读取')}
+    if(generating()||ST.isChatSaving)throw Error('请等待当前任务完成');
+    await ST.selectCharacterById(id);
+    if(String(ST.this_chid)!==String(id))throw Error('角色尚未成功切换');
+    if(file){await ST.openCharacterChat(file);if(typeof ST.getCurrentChatId==='function'&&chatName(ST.getCurrentChatId())!==file)throw Error('未确认打开该存档');}
+    closePanel();
+  }catch(e){notice('跳转失败：'+e.message)}
+}
+function detailsText(label,body){
+  const wrap=make('div','ssf-body');if(label)wrap.append(make('div','ssf-small',label));const t=make('div','ssf-full');highlighted(t,body);wrap.append(t);return wrap;
+}
+function resultRecord(g,r,indexKey){
+  const key=g.id+'|'+r.source+'|'+(r.book||r.chat||'')+'|'+(r.uid??r.floor??r.title)+'|'+indexKey;
+  const wrap=make('div','ssf-record');const top=button('',()=>{
+    if(detailExpanded.has(key))detailExpanded.delete(key);else detailExpanded.add(key);renderResults();
+  },'ssf-record-toggle');
+  const txt=make('div','ssf-record-text');
+  const title=make('div','ssf-record-title');
+  highlighted(title,r.source==='chat'?r.chat+' · 第 '+r.floor+' 楼 · '+r.speaker:r.source==='world'?r.book+' · '+r.title:r.title);
+  const sn=make('div','ssf-snippet');highlighted(sn,snippet(r,query));txt.append(title,sn);top.append(txt,icon(detailExpanded.has(key)?'fa-chevron-up':'fa-chevron-down'));top.setAttribute('aria-expanded',String(detailExpanded.has(key)));wrap.append(top);
+  if(detailExpanded.has(key)){
+    const body=make('div','ssf-record-content');
+    if(r.source==='world'){body.append(make('div','ssf-small',[r.binding,r.disabled?'已禁用':'' ].filter(Boolean).join(' · ')));if(r.keywords)body.append(detailsText('关键词',r.keywords));body.append(detailsText('正文',r.text));}
+    else if(r.source==='chat'){if(r.previous)body.append(detailsText('上一条 · '+r.previous.speaker,r.previous.text));body.append(detailsText('命中消息 · '+r.speaker,r.text));if(r.next)body.append(detailsText('下一条 · '+r.next.speaker,r.next.text));body.append(button('打开此聊天',()=>jump(g,r.chat),'ssf-secondary'));}
+    else body.append(detailsText(r.title,r.text));
+    wrap.append(body);
+  }return wrap;
+}
+function renderResults(){
+  if(!results)return;const scroll=results.scrollTop;results.replaceChildren();
+  if(!query.trim()){results.append(make('div','ssf-empty','输入记得的关键词，即可从所有角色中寻找。'));return}
+  if(!index){results.append(make('div','ssf-empty',controller?'正在建立搜索索引…':'点击搜索以读取角色、聊天及世界书。'));return}
+  const all=findResults(index,query,scope,sort);
+  results.append(make('div','ssf-summary','匹配 '+all.filter(g=>!g.isBook).length+' 张角色卡'+(all.some(g=>g.isBook)?' · '+all.filter(g=>g.isBook).length+' 本未关联世界书':'')));
+  if(!all.length){results.append(make('div','ssf-empty','没有匹配结果。可以尝试更短的关键词，或切换搜索范围。'));return}
+  for(const g of all.slice(0,limit)){
+    const card=make('section','ssf-card');
+    const header=make('div','ssf-card-header');
+    const open=button('',()=>{if(expanded.has(g.id))expanded.delete(g.id);else {expanded.add(g.id);for(const source of Object.keys(SOURCES))if(g.counts[source])sourceExpanded.add(g.id+'|'+source);}renderResults()},'ssf-card-toggle');
+    open.setAttribute('aria-expanded',String(expanded.has(g.id)));
+    const name=make('div','ssf-card-name');name.append(make('div','ssf-name',g.name));const counts=make('div','ssf-counts');
+    for(const [s,label] of Object.entries(SOURCES))if(g.counts[s])counts.append(make('span','ssf-count',label+' '+g.counts[s]));name.append(counts);open.append(avatar(g),name,icon(expanded.has(g.id)?'fa-chevron-up':'fa-chevron-down'));header.append(open);
+    if(!g.isBook){const j=button('打开',()=>jump(g),'ssf-open');j.title='打开角色';header.append(j)}card.append(header);
+    if(expanded.has(g.id)){
+      const inner=make('div','ssf-card-inner');
+      for(const [s,label] of Object.entries(SOURCES)){
+        if(!g.counts[s])continue;const key=g.id+'|'+s;
+        const block=make('div','ssf-source');const trigger=button('',()=>{if(sourceExpanded.has(key))sourceExpanded.delete(key);else sourceExpanded.add(key);renderResults()},'ssf-source-toggle');
+        trigger.append(make('span','',label+' · '+g.counts[s]+' 处'),icon(sourceExpanded.has(key)?'fa-chevron-up':'fa-chevron-down'));trigger.setAttribute('aria-expanded',String(sourceExpanded.has(key)));block.append(trigger);
+        if(sourceExpanded.has(key)){
+          const records=g.matches.filter(r=>r.source===s);const n=sourceLimit.get(key)||10;
+          records.slice(0,n).forEach((r,i)=>block.append(resultRecord(g,r,i)));
+          if(records.length>n)block.append(button('更多匹配（剩余 '+(records.length-n)+'）',()=>{sourceLimit.set(key,n+10);renderResults()},'ssf-secondary'));
+        }inner.append(block);
+      }card.append(inner);
+    }results.append(card);
+  }
+  if(all.length>limit)results.append(button('加载更多角色',()=>{limit+=24;renderResults()},'ssf-secondary'));
+  results.scrollTop=scroll;
+}
+function selectScope(value){scope=value;limit=24;for(const b of filterBar.children)b.setAttribute('aria-pressed',String(b.dataset.scope===scope));renderResults()}
+function runSearch(){query=queryInput.value.trim();limit=24;renderResults();if(query&&!index&&!controller)void buildIndex();}
+function createPanel(){
+  panel=make('div','ssf-overlay');panel.id='sea-salt-find-panel';panel.hidden=true;
+  const dialog=make('section','ssf-dialog');dialog.setAttribute('role','dialog');dialog.setAttribute('aria-modal','true');dialog.setAttribute('aria-labelledby','ssf-heading');
+  const head=make('header','ssf-head');const title=make('h2','','海盐寻卡');title.id='ssf-heading';const close=button('',closePanel,'ssf-icon');close.title='关闭';close.setAttribute('aria-label','关闭');close.append(icon('fa-xmark'));head.append(title,close);
+  const tools=make('div','ssf-tools');const form=make('form','ssf-search');queryInput=make('input');queryInput.type='search';queryInput.placeholder='输入记得的关键词';queryInput.autocomplete='off';queryInput.setAttribute('aria-label','搜索关键词');const submit=button('搜索',runSearch,'ssf-primary');submit.type='submit';form.append(queryInput,submit);form.addEventListener('submit',e=>{e.preventDefault();clearTimeout(debounceTimer);runSearch()});queryInput.addEventListener('input',()=>{clearTimeout(debounceTimer);debounceTimer=setTimeout(runSearch,350)});
+  filterBar=make('div','ssf-filters');for(const [s,label] of Object.entries({all:'全部',...SOURCES})){const b=button(label,()=>selectScope(s));b.dataset.scope=s;b.setAttribute('aria-pressed',String(s===scope));filterBar.append(b)}
+  const control=make('div','ssf-controls');sortInput=make('select');sortInput.setAttribute('aria-label','结果排序');for(const [value,label] of [['match','匹配优先'],['recent','最近游玩']]){const o=make('option','',label);o.value=value;sortInput.append(o)}sortInput.addEventListener('change',()=>{sort=sortInput.value;renderResults()});
+  refreshBtn=button('重新读取',()=>void buildIndex(),'ssf-secondary');stopBtn=button('停止读取',()=>controller?.abort(),'ssf-secondary');stopBtn.hidden=true;
+  control.append(sortInput,refreshBtn,stopBtn);
+  status=make('div','ssf-status');status.setAttribute('aria-live','polite');tools.append(form,filterBar,control,status);results=make('div','ssf-results');dialog.append(head,tools,results);panel.append(dialog);document.body.append(panel);
+  panel.addEventListener('click',e=>{if(e.target===panel)closePanel()});panel.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closePanel()}else if(e.key==='Tab'){const focus=[...dialog.querySelectorAll('button,input,select,summary')].filter(el=>!el.disabled&&el.getClientRects().length);if(focus.length&&e.shiftKey&&document.activeElement===focus[0]){e.preventDefault();focus.at(-1).focus()}else if(focus.length&&!e.shiftKey&&document.activeElement===focus.at(-1)){e.preventDefault();focus[0].focus()}}});
+  renderResults();updateStatus();
+}
+function openPanel(){if(!panel)createPanel();if(!panel.hidden)return;restoreFocus=document.activeElement;panel.hidden=false;queryInput.focus({preventScroll:true});}
+function closePanel(){if(panel){panel.hidden=true;restoreFocus?.focus?.({preventScroll:true})}}
+function ensureEntry(){
+  const menu=document.querySelector('#extensionsMenu');
+  if(menu&&!document.getElementById('sea-salt-find-menu')){const entry=make('div','extension_container');entry.id='sea-salt-find-menu';const item=button('海盐寻卡',openPanel,'list-group-item flex-container');item.prepend(icon('fa-magnifying-glass'));entry.append(item);menu.append(entry);}
+  const settings=document.querySelector('#extensions_settings2')||document.querySelector('#extensions_settings');
+  if(settings&&!document.getElementById('sea-salt-find-settings')){const entry=make('div','inline-drawer');entry.id='sea-salt-find-settings';const b=button('海盐寻卡 · 打开搜索',openPanel,'menu_button');entry.append(b);settings.append(entry);}
+  return !!(menu||settings);
+}
+function init(){
+  if(globalThis.seaSaltFind?.version===VERSION)return;
+  globalThis.seaSaltFind={open:openPanel,version:VERSION};
+  SlashCommandParser.addCommandObject(SlashCommand.fromProps({name:COMMAND,callback:()=>{openPanel();return ''},helpString:'打开海盐寻卡，搜索角色、历史聊天及世界书。'}));
+  ensureEntry();let tries=0;const t=setInterval(()=>{ensureEntry();if(++tries>=25)clearInterval(t)},1200);
+  for(const key of ['CHAT_CHANGED','MESSAGE_RECEIVED','MESSAGE_SENT','MESSAGE_EDITED','MESSAGE_DELETED','CHARACTER_EDITED','CHARACTER_DELETED','WORLDINFO_UPDATED']){
+    const ev=ST.event_types?.[key];if(ev&&ST.eventSource?.on)ST.eventSource.on(ev,()=>{dirty=true;updateStatus()});
+  }
+}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init();

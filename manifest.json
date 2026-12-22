@@ -1,0 +1,12 @@
+{
+  "display_name": "海盐寻卡",
+  "loading_order": 96,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "抹茶",
+  "version": "0.1.0",
+  "auto_update": false,
+  "homePage": "https://github.com/zhishimocha/sea-salt-find"
+}
