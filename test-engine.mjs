@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {terms,findResults,profiles,chatRecords,worldRecords,pool,snippet,chatName} from './engine.js';
+import {terms,findResults,profiles,chatRecords,worldRecords,pool,snippet,chatName,isNoChatHistory} from './engine.js';
 const group={id:'a',name:'周聿舟',recent:100,records:[
  ...profiles({data:{name:'周聿舟',description:'大学摄影社'}}),
  ...worldRecords('校园',{entries:{'0':{comment:'人物关系',key:['青梅竹马'],content:'共同读书'}}}),
@@ -20,4 +20,9 @@ assert.ok(snippet(hit,'青梅竹马').includes('青梅竹马'));
 assert.equal(chatName('初见.jsonl'),'初见');
 const seen=[];await pool([1,2,3,4,5],2,async n=>seen.push(n));assert.deepEqual(seen.sort(),[1,2,3,4,5]);
 const c=new AbortController();c.abort();await assert.rejects(pool([1],2,async()=>{},c.signal),{name:'AbortError'});
-console.log('PASS: 13 search, filtering, multi-keyword, preview, and concurrency assertions');
+const apiError={code:'ST_JSON_ERROR',responseError:true};
+assert.equal(isNoChatHistory({chat_size:0,date_last_chat:0},apiError),true);
+assert.equal(isNoChatHistory({chat_size:123,date_last_chat:0},apiError),false);
+assert.equal(isNoChatHistory({},apiError),false);
+assert.equal(isNoChatHistory({chat_size:0,date_last_chat:0},new Error('HTTP 500')),false);
+console.log('PASS: search, filtering, preview, concurrency and no-chat-history classification assertions');

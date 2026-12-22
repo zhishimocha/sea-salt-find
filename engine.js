@@ -62,3 +62,9 @@ export async function pool(items,limit,fn,signal){
     while(i<items.length){if(signal?.aborted) throw new DOMException('取消','AbortError');const n=i++;await fn(items[n],n);}
   }));
 }
+
+// ST 1.16 returns {error:true} when a character has no chat directory; only suppress the warning if server-provided activity statistics also show no history.
+export function isNoChatHistory(card,error){
+  const zero=v=>v===0||v==='0';
+  return error?.code==='ST_JSON_ERROR'&&error.responseError===true&&zero(card?.chat_size)&&zero(card?.date_last_chat);
+}

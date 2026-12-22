@@ -4,7 +4,7 @@ import { extension_settings, extensionTypes } from '../../../extensions.js';
 import { panelStyles } from './panel-css.js';
 import { SlashCommandParser } from '../../../slash-commands/SlashCommandParser.js';
 import { SlashCommand } from '../../../slash-commands/SlashCommand.js';
-import {SOURCES,str,terms,basename,chatName,parseDate,profiles,worldRecords,chatRecords,findResults,snippet,pool} from './engine.js';
+import {SOURCES,str,terms,basename,chatName,parseDate,isNoChatHistory,profiles,worldRecords,chatRecords,findResults,snippet,pool} from './engine.js';
 
 const PREFIX='ssf'; const COMMAND='sea-salt-find';
 const make=(tag,cls='',txt='')=>{let e=document.createElement(tag);e.className=cls;e.textContent=txt;return e};
@@ -13,8 +13,8 @@ const notice=s=>globalThis.toastr?.info(s)??console.info(s);
 let panel,panelHost,panelShadow,modalHost,inlineSlot,inlineHeader,panelMode='',queryInput,clearBtn,results,status,filterBar,sortInput,refreshBtn,stopBtn,showMoreBtn;
 let index=null,controller=null,query='',scope='all',sort='match',limit=24,dirty=false,debounceTimer,restoreFocus;
 let expanded=new Set(),sourceExpanded=new Set(),detailExpanded=new Set(),sourceLimit=new Map();
-let lastErrors=[],lastProgress='';
-const VERSION='0.1.5';
+let lastErrors=[],lastNoHistory=[],lastProgress='';
+const VERSION='0.1.6';
 const generating=()=>typeof ST.isGenerating==='function'?ST.isGenerating():!!ST.isGenerating;
 const timeoutMs=30000;
 async function api(path,body,signal){
@@ -23,7 +23,7 @@ async function api(path,body,signal){
   try{
     const r=await fetch(path,{method:'POST',headers:ST.getRequestHeaders(),body:JSON.stringify(body),cache:'no-cache',signal:local.signal});
     if(!r.ok)throw Error('HTTP '+r.status);
-    const json=await r.json();if(json?.error)throw Error('接口返回错误');return json;
+    const json=await r.json();if(json?.error){const e=Error('接口返回错误');e.code='ST_JSON_ERROR';e.responseError=json.error;throw e;}return json;
   }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
 }
 const check=signal=>{if(signal.aborted)throw new DOMException('取消','AbortError')};
@@ -42,19 +42,20 @@ function chatList(data){
 async function buildIndex(){
   if(controller)return;
   const c=new AbortController();controller=c;const signal=c.signal;
-  lastErrors=[];lastProgress='正在读取角色列表…';updateStatus();refreshBtn.disabled=true;stopBtn.hidden=false;
-  const errors=[];const fail=(kind,name,e)=>{if(signal.aborted)check(signal);errors.push(kind+'：'+name+'（'+(e.message||'读取失败')+'）')};
+  lastErrors=[];lastNoHistory=[];lastProgress='正在读取角色列表…';updateStatus();refreshBtn.disabled=true;stopBtn.hidden=false;
+  const errors=[],noHistory=[];const fail=(kind,name,e)=>{if(signal.aborted)check(signal);errors.push(kind+'：'+name+'（'+(e.message||'读取失败')+'）')};
   try{
     const cards=getCards();
     if(!cards.length)throw Error('当前尚未加载角色列表，请在酒馆角色加载完成后重试');
-    let done=0,total=0,read=0;
+    let done=0,total=0,read=0,readOk=0;
     for(const g of cards){g.records.push(...profiles(g.card));addCardLinks(g)}
     const jobs=[];
     await pool(cards,4,async(g)=>{
       try{
         const list=chatList(await api('/api/characters/chats',{avatar_url:g.avatar},signal));
+        if(!list.length)noHistory.push(g.name);
         for(const info of list){const name=chatName(info.file_name);if(!name||name.includes('/')||name.includes('\\'))continue;jobs.push({g,name});g.recent=Math.max(g.recent,parseDate(info.last_mes||info.last_message_date||info.date));}
-      }catch(e){fail('聊天列表',g.name,e)}
+      }catch(e){if(signal.aborted)check(signal);if(isNoChatHistory(g.card,e))noHistory.push(g.name);else fail('聊天列表',g.name,e)}
       done++;lastProgress='角色 '+done+'/'+cards.length+' · 发现 '+jobs.length+' 个存档';updateStatus();
     },signal);
     total=jobs.length;
@@ -65,7 +66,7 @@ async function buildIndex(){
         const meta=raw[0]?.chat_metadata;
         if(meta?.world_info)addLink(g,meta.world_info,'聊天绑定 · '+name);
         const rs=chatRecords(name,raw);g.records.push(...rs);
-        for(const r of rs)g.recent=Math.max(g.recent,r.date||0);
+        for(const r of rs)g.recent=Math.max(g.recent,r.date||0);readOk++;
       }catch(e){fail('聊天存档',g.name+' / '+name,e)}
       read++;lastProgress='正在读取聊天 '+read+'/'+total;updateStatus();
     },signal);
@@ -74,7 +75,7 @@ async function buildIndex(){
     try{
       if(!bookNames.length){const x=await api('/api/worldinfo/list',{},signal);bookNames=Array.isArray(x)?x.map(v=>typeof v==='string'?v:v?.name).filter(Boolean):Array.isArray(x?.world_names)?x.world_names:[];}
     }catch(e){fail('世界书列表','全部',e)}
-    const names=[...new Set([...bookNames,...cards.flatMap(g=>[...g.links.keys()])])].filter(n=>typeof n==='string'&&n.trim());let booksRead=0;
+    const names=[...new Set([...bookNames,...cards.flatMap(g=>[...g.links.keys()])])].filter(n=>typeof n==='string'&&n.trim());let booksRead=0,booksOk=0;
     const unbound=[];
     await pool(names,4,async(name)=>{
       try{
@@ -83,23 +84,24 @@ async function buildIndex(){
         const records=worldRecords(name,data);
         const owners=cards.filter(g=>g.links.has(name));
         if(owners.length)for(const g of owners)g.records.push(...records.map(r=>({...r,binding:[...g.links.get(name)].join('、')})));
-        else unbound.push({id:'book:'+name,name,avatar:null,isBook:true,records:records.map(r=>({...r,binding:'未关联角色'})),recent:0});
+        else unbound.push({id:'book:'+name,name,avatar:null,isBook:true,records:records.map(r=>({...r,binding:'未关联角色'})),recent:0});booksOk++;
       }catch(e){fail('世界书',name,e)}
       booksRead++;lastProgress='正在读取世界书 '+booksRead+'/'+names.length;updateStatus();
     },signal);
     check(signal);
-    index=[...cards,...unbound];dirty=false;lastErrors=errors;
-    lastProgress='已读取 '+cards.length+' 张角色卡 · '+total+' 个聊天存档 · '+names.length+' 本世界书';
+    index=[...cards,...unbound];dirty=false;lastErrors=errors;lastNoHistory=noHistory;
+    lastProgress='已读取 '+cards.length+' 张角色卡 · '+readOk+' 个聊天存档 · '+booksOk+' 本世界书';
     renderResults();
   }catch(e){
     if(signal.aborted)lastProgress=index?'已取消，继续使用上次索引':'已取消，点击重新读取可再次搜索';
     else lastProgress='读取失败：'+e.message;
-    lastErrors=errors;
+    lastErrors=errors;lastNoHistory=noHistory;
   }finally{controller=null;refreshBtn.disabled=false;stopBtn.hidden=true;updateStatus();}
 }
 function updateStatus(){
   if(!status)return;status.replaceChildren(make('span','',lastProgress));
-  if(lastErrors.length){const d=make('details','ssf-errors');d.append(make('summary','','有 '+lastErrors.length+' 处读取失败'));const p=make('div','','');for(const e of lastErrors)p.append(make('div','',e));d.append(p);status.append(d)}
+  if(lastNoHistory.length){const d=make('details','ssf-no-history');d.append(make('summary','',''+lastNoHistory.length+' 张角色卡暂无聊天存档'));const p=make('div','ssf-status-details','');for(const name of lastNoHistory)p.append(make('div','',name));d.append(p);status.append(d)}
+  if(lastErrors.length){const d=make('details','ssf-errors');d.append(make('summary','','有 '+lastErrors.length+' 处读取失败'));const p=make('div','ssf-status-details','');for(const e of lastErrors)p.append(make('div','',e));d.append(p);status.append(d)}
   if(dirty&&index&&!controller)status.append(make('span','ssf-stale','数据可能有更新，可重新读取。'));
 }
 function highlighted(el,text){
