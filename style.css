@@ -64,3 +64,7 @@
 .ssf-update[data-update="ready"]::after,.ssf-update[data-update="available"]::after,.ssf-update[data-update="preparing"]::after{content:"";position:absolute;right:4px;top:4px;width:7px;height:7px;border-radius:50%;background:currentColor}
 #sea-salt-find-panel .ssf-update[data-update="ready"]{background:#e5f2e9}
 .ssf-auto-label{display:flex;align-items:center;gap:5px;font-size:12px;padding:5px 0}
+
+#sea-salt-find-settings,#sea-salt-find-menu{width:100%!important;min-width:0!important;max-width:100%!important;display:block!important;}
+#sea-salt-find-settings .ssf-entry-actions,#sea-salt-find-menu .ssf-entry-actions{display:grid!important;grid-template-columns:minmax(0,1fr) 42px!important;align-items:center!important;}
+#sea-salt-find-settings .ssf-entry-main,#sea-salt-find-menu .ssf-entry-main{white-space:nowrap!important;word-break:normal!important;overflow-wrap:normal!important;writing-mode:horizontal-tb!important;}
