@@ -8,3 +8,5 @@
 #sea-salt-find-settings .ssf-native-open{display:block;width:auto;min-width:0;max-width:100%;padding:5px 9px;margin:4px 0;white-space:nowrap;cursor:pointer}
 #sea-salt-find-menu .list-group-item{cursor:pointer;align-items:center;gap:8px}
 #ssf-native-modal::backdrop{background:transparent}
+
+#sea-salt-find-settings .ssf-launch-header{cursor:pointer}

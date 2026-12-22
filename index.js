@@ -10,11 +10,11 @@ const PREFIX='ssf'; const COMMAND='sea-salt-find';
 const make=(tag,cls='',txt='')=>{let e=document.createElement(tag);e.className=cls;e.textContent=txt;return e};
 const button=(label,fn,cls='')=>{let b=make('button','ssf-btn '+cls,label);b.type='button';b.addEventListener('click',fn);return b};
 const notice=s=>globalThis.toastr?.info(s)??console.info(s);
-let panel,panelHost,panelShadow,modalHost,inlineSlot,inlineHeader,panelMode='',queryInput,results,status,filterBar,sortInput,refreshBtn,stopBtn,showMoreBtn;
+let panel,panelHost,panelShadow,modalHost,inlineSlot,inlineHeader,panelMode='',queryInput,clearBtn,results,status,filterBar,sortInput,refreshBtn,stopBtn,showMoreBtn;
 let index=null,controller=null,query='',scope='all',sort='match',limit=24,dirty=false,debounceTimer,restoreFocus;
 let expanded=new Set(),sourceExpanded=new Set(),detailExpanded=new Set(),sourceLimit=new Map();
 let lastErrors=[],lastProgress='';
-const VERSION='0.1.4';
+const VERSION='0.1.5';
 const generating=()=>typeof ST.isGenerating==='function'?ST.isGenerating():!!ST.isGenerating;
 const timeoutMs=30000;
 async function api(path,body,signal){
@@ -183,7 +183,9 @@ function renderResults(){
   results.scrollTop=scroll;
 }
 function selectScope(value){scope=value;limit=24;for(const b of filterBar.children)b.setAttribute('aria-pressed',String(b.dataset.scope===scope));renderResults()}
-function runSearch(){query=queryInput.value.trim();limit=24;renderResults();if(query&&!index&&!controller)void buildIndex();}
+function updateClearButton(){if(clearBtn)clearBtn.disabled=!queryInput?.value;}
+function clearSearch(){clearTimeout(debounceTimer);queryInput.value='';expanded.clear();sourceExpanded.clear();detailExpanded.clear();sourceLimit.clear();runSearch();if(results)results.scrollTop=0;}
+function runSearch(){query=queryInput.value.trim();limit=24;updateClearButton();renderResults();if(query&&!index&&!controller)void buildIndex();}
 
 const UPDATE_KEY='sea_salt_find';
 let updateBusy=false,updateReady=false,updateAvailable=false,updatePreparing=false,lastUpdateCheck=0,updateMessage='版本更新';
@@ -267,7 +269,7 @@ function createPanel(){
   panel=make('div','ssf-overlay');panel.id='sea-salt-find-panel';panel.hidden=false;
   const dialog=make('div','ssf-dialog');dialog.setAttribute('role','dialog');dialog.setAttribute('aria-modal','true');dialog.setAttribute('aria-labelledby','ssf-heading');
   const head=make('header','ssf-head');const title=make('h2','','海盐寻卡');title.id='ssf-heading';const close=button('',closePanel,'ssf-icon');close.title='关闭';close.setAttribute('aria-label','关闭');close.append(icon('fa-xmark'));const headActions=make('div','ssf-head-actions');headActions.append(makeUpdateButton(),close);head.append(title,headActions);
-  const tools=make('div','ssf-tools');const form=make('form','ssf-search');queryInput=make('input');queryInput.type='search';queryInput.placeholder='输入记得的关键词';queryInput.autocomplete='off';queryInput.setAttribute('aria-label','搜索关键词');const submit=button('搜索',runSearch,'ssf-primary');submit.type='submit';form.append(queryInput,submit);form.addEventListener('submit',e=>{e.preventDefault();clearTimeout(debounceTimer);runSearch()});queryInput.addEventListener('input',()=>{clearTimeout(debounceTimer);debounceTimer=setTimeout(runSearch,350)});
+  const tools=make('div','ssf-tools');const form=make('form','ssf-search');queryInput=make('input');queryInput.type='search';queryInput.placeholder='输入记得的关键词';queryInput.autocomplete='off';queryInput.setAttribute('aria-label','搜索关键词');const field=make('div','ssf-search-field');clearBtn=button('',clearSearch,'ssf-clear');clearBtn.title='清空搜索';clearBtn.setAttribute('aria-label','清空搜索');clearBtn.append(icon('fa-xmark'));clearBtn.disabled=true;field.append(queryInput,clearBtn);const submit=button('搜索',()=>{},'ssf-primary');submit.type='submit';form.append(field,submit);form.addEventListener('submit',e=>{e.preventDefault();clearTimeout(debounceTimer);runSearch()});queryInput.addEventListener('input',()=>{updateClearButton();clearTimeout(debounceTimer);debounceTimer=setTimeout(runSearch,350)});
   filterBar=make('div','ssf-filters');for(const [s,label] of Object.entries({all:'全部',...SOURCES})){const b=button(label,()=>selectScope(s));b.dataset.scope=s;b.setAttribute('aria-pressed',String(s===scope));filterBar.append(b)}
   const control=make('div','ssf-controls');sortInput=make('select');sortInput.setAttribute('aria-label','结果排序');for(const [value,label] of [['match','匹配优先'],['recent','最近游玩']]){const o=make('option','',label);o.value=value;sortInput.append(o)}sortInput.addEventListener('change',()=>{sort=sortInput.value;renderResults()});
   refreshBtn=button('重新读取',()=>void buildIndex(),'ssf-secondary');stopBtn=button('停止读取',()=>controller?.abort(),'ssf-secondary');stopBtn.hidden=true;
@@ -290,7 +292,8 @@ function ensureModal(){
   modalHost=document.createElement('dialog');modalHost.id='ssf-native-modal';
   setImportant(modalHost,{position:'fixed',inset:'0',width:'100%',height:'100%','max-width':'none','max-height':'none',margin:'0',padding:'0',border:'0',background:'transparent',overflow:'hidden','z-index':'2147483647','box-sizing':'border-box',display:'none'});
   modalHost.addEventListener('cancel',e=>{e.preventDefault();closePanel()});
-  modalHost.addEventListener('close',()=>{modalHost.style.setProperty('display','none','important');if(panelMode==='modal')panelMode='';});
+  modalHost.addEventListener('close',()=>{if(modalHost.open)return;modalHost.style.setProperty('display','none','important');if(panelMode==='modal')panelMode='';});
+  if(globalThis.CSS?.supports?.('height','100dvh'))modalHost.style.setProperty('height','100dvh','important');
   document.body.append(modalHost);
 }
 function showInline(){
@@ -309,30 +312,28 @@ function openPanel(){
     panelHost.style.setProperty('height','100%','important');panelHost.style.setProperty('display','block','important');
     modalHost.style.setProperty('display','block','important');
     if(!modalHost.open){if(typeof modalHost.showModal==='function'){try{modalHost.showModal()}catch{modalHost.setAttribute('open','')}}else modalHost.setAttribute('open','')}
-    requestAnimationFrame(()=>queryInput?.focus({preventScroll:true}));
-  }catch(e){reportOpenError(e);if(inlineSlot)showInline();}
+    requestAnimationFrame(()=>{if(!globalThis.matchMedia?.('(pointer: coarse)').matches)queryInput?.focus({preventScroll:true})});
+  }catch(e){if(modalHost)modalHost.style.setProperty('display','none','important');reportOpenError(e);}
 }
 function closePanel(){
   if(!panel)return;
   if(panelMode==='inline'){if(inlineHeader&&inlineSlot?.getClientRects().length)inlineHeader.click();return;}
   if(modalHost){if(modalHost.open&&typeof modalHost.close==='function')modalHost.close();else modalHost.removeAttribute('open');modalHost.style.setProperty('display','none','important')}
   panelMode='';restoreFocus?.focus?.({preventScroll:true});
-  if(inlineSlot?.getClientRects().length)showInline();
+
 }
 function nativeSettings(target){
   const outer=make('div');outer.id='sea-salt-find-settings';
   const drawer=make('div','inline-drawer');
-  const header=make('div','inline-drawer-toggle inline-drawer-header');inlineHeader=header;
+  const header=make('div','inline-drawer-toggle inline-drawer-header ssf-launch-header');inlineHeader=header;header.setAttribute('role','button');header.tabIndex=0;
   const title=make('b','','海盐寻卡');
   const update=makeUpdateButton();update.addEventListener('click',e=>e.stopPropagation());
-  const arrow=make('div','inline-drawer-icon fa-solid fa-circle-chevron-down down');
+  const arrow=make('div','inline-drawer-icon fa-solid fa-circle-chevron-right down');
   header.append(title,update,arrow);
-  const content=make('div','inline-drawer-content');
-  const slot=make('div','ssf-native-slot');inlineSlot=slot;
-  const quick=button('打开寻卡',openPanel,'ssf-native-open');quick.title='在独立窗口打开';
-  content.append(slot,quick);drawer.append(header,content);outer.append(drawer);target.append(outer);
-  // ST's native delegated drawer handler performs the visual expand/collapse.
-  header.addEventListener('click',()=>{if(panelMode!=='inline')showInline()});
+  drawer.append(header);outer.append(drawer);target.append(outer);
+  const launch=e=>{e.preventDefault();e.stopImmediatePropagation?.();e.stopPropagation();openPanel()};
+  header.addEventListener('click',launch);
+  header.addEventListener('keydown',e=>{if(e.target===header&&(e.key==='Enter'||e.key===' '))launch(e)});
 }
 function ensureEntry(){
   const menu=document.querySelector('#extensionsMenu');
